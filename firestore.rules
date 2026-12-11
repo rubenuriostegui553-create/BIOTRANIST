@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function adminDoc() { return get(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+    function legacyUserDoc() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)); }
+    function isAdmin() {
+      return signedIn() && (
+        (adminDoc().exists() && adminDoc().data.activo != false) ||
+        (legacyUserDoc().exists() && legacyUserDoc().data.role == 'admin' && legacyUserDoc().data.activo != false)
+      );
+    }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+
+    // Admins: solo admin confiable puede gestionar; el propio admin puede leerse.
+    match /admins/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Choferes: registro/lectura limitada; sin contraseñas en Firestore.
+    match /usuarios_choferes/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if (isOwner(uid) &&
+        request.resource.data.role == 'chofer' &&
+        request.resource.data.activo == true &&
+        !('password' in request.resource.data) &&
+        !('tempPasswordHint' in request.resource.data)) || isAdmin();
+      allow update: if isAdmin() || (
+        isOwner(uid) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.activo == resource.data.activo
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Colección legacy (solo compatibilidad/migración). No usar para nuevos registros.
+    match /usuarios/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid) &&
+        request.resource.data.role == 'chofer' &&
+        request.resource.data.activo == true &&
+        !('password' in request.resource.data) &&
+        !('tempPasswordHint' in request.resource.data);
+      allow update: if isAdmin() || (
+        isOwner(uid) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.activo == resource.data.activo
+      );
+      allow delete: if isAdmin();
+    }
+
+    // NIP secreto no se lee desde cliente; validar con Cloud Function `validarNip`.
+    match /unidades/{escuela}/{unitId} { allow read, write: if isAdmin(); }
+    match /unidades_{escuela}/{unitId} { allow read, write: if isAdmin(); }
+
+    match /flotilla_global_v2/{unitId} {
+      allow read: if signedIn();
+      allow write: if isAdmin() || signedIn(); // restringir escritura por unidad/chover en producción
+    }
+
+    match /rutas_global/{docId} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /colores_global/{docId} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /rutas_admin_{escuela}/{docId} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /colores_admin_{escuela}/{docId} { allow read: if signedIn(); allow write: if isAdmin(); }
+
+    match /historial_turnos_{escuela}/{docId} { allow read, write: if signedIn() || isAdmin(); }
+    match /viajes_{escuela}/{docId} { allow read, write: if signedIn(); }
+    match /alumnos_{escuela}/{docId} { allow read: if signedIn(); allow write: if isAdmin(); }
+
+    match /reportes_choferes_global/{docId} { allow read, create: if signedIn(); allow update: if isAdmin(); }
+    match /bugs_sistema_global/{docId} { allow read, create: if signedIn(); allow update: if isAdmin(); }
+    match /reportes_camion_{escuela}/{docId} { allow read, create: if signedIn(); allow update: if isAdmin(); }
+    match /reportes_dashboard_choferes_{escuela}/{docId} { allow read, create: if signedIn(); allow update: if isAdmin(); }
+
+    match /documentos_unidades_{escuela}/{docId} { allow read, write: if isAdmin(); }
+  }
+}

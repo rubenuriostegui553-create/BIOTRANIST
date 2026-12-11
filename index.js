@@ -1,6 +1,10 @@
+// Punto de entrada de la app Expo.
+// Registra el componente raíz (App) para ejecución en Android/iOS/Web.
+
+import "./src/utils/web-dom-patch";
 import { registerRootComponent } from 'expo';
 
-import App from './App';
+import App from './src/App';
 
 // registerRootComponent calls AppRegistry.registerComponent('main', () => App);
 // It also ensures that whether you load the app in Expo Go or in a native build,

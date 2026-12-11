@@ -1,5 +1,10 @@
-import React, { useEffect } from "react";
+// Pantalla que muestra el QR del chofer/unidad/ruta.
+// Incluye código de verificación y datos necesarios para validación.
+
+import React, { useEffect, useState } from "react";
 import {
+  Image,
+  Modal,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -8,64 +13,116 @@ import {
   View,
 } from "react-native";
 import QRCode from "react-native-qrcode-svg";
-import { doc, setDoc } from "firebase/firestore";
+import { collection, doc, getDoc, onSnapshot } from "firebase/firestore";
+import { X } from "lucide-react-native";
 
-import Logo from "./Logo";
-import { contenidoQR, nombreDeRuta, nombreDeUnidad } from "./Config";
-import { db } from "./Firebase";
+import Logo from "../components/Logo";
+import { COLECCIONES, contenidoQR, nombreDeRuta, nombreDeUnidad } from "../config/Config";
+import { db } from "../config/Firebase";
 
-const GLOBAL_GPS = "flotilla_global_v2";
-
-const LOGO_QR = require("./IMG/LogoQR.png");
+const LOGO_QR = require("../../IMG/LogoQR.png");
 const QR_SIZE = 230;
 const LOGO_QR_SIZE = 46;
+
 
 export default function QRChoferScreen({
   turno,
   gps,
   qrToken,
   onFinalizarTurno,
+  onLogout,
 }) {
   // Contenido que recibe la app del estudiante al escanear:
   // {"unidad":"unidad_05","ruta":"centro","codigoVerificacion":"1234"}
   const qrValue = contenidoQR(turno.unidad, turno.ruta, qrToken);
 
+  // Estado para el modal de alumno escaneado
+  const [modalAlumno, setModalAlumno] = useState({
+    visible: false,
+    foto: null,
+    nombre: "",
+    valido: false,
+  });
 
-
+  // Auto-cerrar modal después de 1 segundo
   useEffect(() => {
-    if (!turno?.unidad || !qrToken || !db) return undefined;
+    if (!modalAlumno.visible) return;
+    const timer = setTimeout(() => {
+      setModalAlumno((prev) => ({ ...prev, visible: false }));
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [modalAlumno.visible]);
+
+
+
+  // El código QR y los datos del turno se publican desde App.js. No se
+  // duplica aquí para evitar dos intervalos y no sobrescribir las coordenadas
+  // reales que envía Gps.js.
+
+  // Escuchar viajes en tiempo real para detectar cuando alguien escanea el QR
+  useEffect(() => {
+    if (!turno?.unidad || !db) return undefined;
     let cancelado = false;
 
-    const guardarCodigo = async () => {
-      try {
+    const viajesRef = collection(db, COLECCIONES.viajes || "viajes_uva998811@gmail.com");
+    const unsubscribe = onSnapshot(
+      viajesRef,
+      (snapshot) => {
         if (cancelado) return;
-        await setDoc(
-          doc(db, GLOBAL_GPS, turno.unidad),
-          {
-            color: turno.color || "Azul",
-            rutaActual: nombreDeRuta(turno.ruta),
-            ruta: nombreDeRuta(turno.ruta),
-            codigoVerificacion: qrToken,
-            estado: "En movimiento",
-            coordenadas: { lat: 24.0277, lng: -104.6531 },
-            timestamp: Date.now(),
-            ultimaActualizacion: Date.now(),
-          },
-          { merge: true }
-        );
-      } catch (e) {
-        console.log("No se pudo guardar codigoVerificacion en Firestore", e);
-      }
-    };
+        snapshot.docChanges().forEach(async (change) => {
+          if (change.type !== "added") return;
+          const viaje = change.doc.data();
+          if (Date.now() - (viaje.timestamp || 0) > 10000) return;
+          if (viaje.unidad && viaje.unidad !== turno.unidad) return;
+          if (viaje.ruta && turno.ruta && viaje.ruta !== turno.ruta && viaje.rutaNombre !== turno.ruta) return;
 
-    guardarCodigo();
-    const intervalo = setInterval(guardarCodigo, 10000);
+          try {
+            const alumnoDoc = await getDoc(
+              doc(db, COLECCIONES.alumnos || "alumnos_uva998811@gmail.com", viaje.matricula)
+            );
+
+            // Firestore v9 usa exists() (función), no exists (propiedad).
+            if (!alumnoDoc.exists()) {
+              setModalAlumno({
+                visible: true,
+                foto: null,
+                valido: false,
+                nombre: viaje.nombre || viaje.matricula || "Alumno no encontrado",
+              });
+              return;
+            }
+
+            const alumno = alumnoDoc.data() || {};
+            setModalAlumno({
+              visible: true,
+              valido: true,
+              foto: alumno.fotoPerfil || alumno.foto || null,
+              nombre: alumno.nombre || viaje.nombre || viaje.matricula,
+            });
+          } catch (e) {
+            console.log("Error buscando alumno:", e?.code || e?.message);
+            setModalAlumno({
+              visible: true,
+              foto: null,
+              valido: false,
+              nombre: "No se pudo verificar alumno",
+            });
+          }
+        });
+      },
+      (error) => {
+        console.log("Error escuchando viajes:", error?.code || error?.message);
+        if (!cancelado) {
+          setModalAlumno({ visible: true, foto: null, valido: false, nombre: "Error verificando viajes" });
+        }
+      }
+    );
 
     return () => {
       cancelado = true;
-      clearInterval(intervalo);
+      if (typeof unsubscribe === "function") unsubscribe();
     };
-  }, [turno?.unidad, turno?.ruta, turno?.color, qrToken]);
+  }, [turno?.unidad]);
 
 
 
@@ -187,9 +244,43 @@ export default function QRChoferScreen({
           onPress={onFinalizarTurno}
           activeOpacity={0.8}
         >
-          <Text style={styles.finalizarBtnText}>FINALIZAR TURNO</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+           <X size={14} color="#FF8A80" />
+           <Text style={styles.finalizarBtnText}>FINALIZAR TURNO</Text>
+         </View>
         </TouchableOpacity>
       </ScrollView>
+
+      {/* Modal de alumno escaneado */}
+      <Modal
+        visible={modalAlumno.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalAlumno((prev) => ({ ...prev, visible: false }))}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalAlumnoCard}>
+            <Text style={[styles.modalAlumnoTitulo, { color: modalAlumno.valido ? "#00C853" : "#FF5252" }]}>
+              {modalAlumno.valido ? "Acceso Permitido" : "Acceso denegado"}
+            </Text>
+
+            {modalAlumno.foto ? (
+              <Image
+                source={{ uri: modalAlumno.foto }}
+                style={styles.modalAlumnoFoto}
+                resizeMode="contain"
+                onError={(e) => console.log("Error cargando imagen:", e.nativeEvent.error)}
+              />
+            ) : (
+              <View style={styles.modalAlumnoFotoPlaceholder}>
+                <Text style={styles.modalAlumnoFotoTexto}>Sin foto</Text>
+              </View>
+            )}
+
+            <Text style={styles.modalAlumnoNombre}>{modalAlumno.nombre}</Text>
+          </View>
+        </View>
+      </Modal>
 
     </View>
   );
@@ -241,7 +332,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "#1A1A1A",
     borderWidth: 1,
-    borderColor: "#D4AF37",
+    borderColor: "#D6AD36",
     borderRadius: 12,
     paddingVertical: 10,
     paddingHorizontal: 10,
@@ -292,7 +383,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "#1A1A1A",
     borderWidth: 1,
-    borderColor: "#D4AF37",
+    borderColor: "#D6AD36",
     borderRadius: 12,
     paddingVertical: 10,
     paddingHorizontal: 12,
@@ -314,7 +405,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: "#2B2B2B",
     borderWidth: 1,
-    borderColor: "#D4AF37",
+    borderColor: "#D6AD36",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -387,7 +478,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#1A1A1A",
     borderRadius: 20,
     borderWidth: 2,
-    borderColor: "#D4AF37",
+    borderColor: "#D6AD36",
     padding: 24,
     alignItems: "center",
   },
@@ -403,7 +494,7 @@ const styles = StyleSheet.create({
     height: 120,
     borderRadius: 60,
     borderWidth: 3,
-    borderColor: "#D4AF37",
+    borderColor: "#D6AD36",
     marginBottom: 12,
   },
   modalAlumnoFotoPlaceholder: {
@@ -467,19 +558,20 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     letterSpacing: 1,
   },
-  testBtn: {
+  logoutBtn: {
     marginTop: 12,
     width: 270,
     paddingVertical: 10,
     borderRadius: 10,
     alignItems: "center",
-    backgroundColor: "#1E293B",
+    backgroundColor: "#2E1E1E",
     borderWidth: 1,
-    borderColor: "#3B82F6",
+    borderColor: "#FF5252",
   },
-  testBtnText: {
-    color: "#93C5FD",
+  logoutBtnText: {
+    color: "#FF8A80",
     fontSize: 12,
-    fontWeight: "600",
+    fontWeight: "bold",
+    letterSpacing: 1,
   },
 });

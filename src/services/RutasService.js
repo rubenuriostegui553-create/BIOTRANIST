@@ -1,11 +1,13 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { collection, doc, getDocs, setDoc, onSnapshot } from "firebase/firestore";
-import { COLECCIONES, getRutas, setRutas, COLORES_POR_DEFECTO } from "./Config";
-import { db } from "./Firebase";
+import { COLECCIONES, getRutas, setRutas, COLORES_POR_DEFECTO, ADMIN_EMAIL, col } from "../config/Config";
+import { db } from "../config/Firebase";
 
+// Claves de caché local (AsyncStorage) para modo offline.
 const CACHE_KEY = "biotransit_rutas_cache_v2";
 const CACHE_KEY_COLORES = "biotransit_colores_cache_v1";
 
+// Convierte texto a slug/id simple (minúsculas, guiones).
 const slug = (texto = "") =>
   texto
     .toString()
@@ -16,6 +18,7 @@ const slug = (texto = "") =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
 
+// Normaliza una ruta para que siempre tenga la misma forma en la app.
 const normalizarRuta = (ruta) => ({
   id: ruta?.id || "",
   nombre: ruta?.nombre || "",
@@ -23,6 +26,9 @@ const normalizarRuta = (ruta) => ({
   activa: ruta?.activa !== false,
 });
 
+// Carga rutas desde cache local y Firestore.
+// Fuente principal para nuevas rutas: col('rutas_admin').
+// También mezcla rutas detectadas en flotilla_global_v2 (legacy/respaldo).
 export const cargarRutas = async () => {
   // Offline fallback desde AsyncStorage
   let rutasCache = [];
@@ -46,15 +52,25 @@ export const cargarRutas = async () => {
 
   try {
     const snap = await getDocs(collection(db, COLECCIONES.rutas));
-    // Extraer rutas únicas desde flotilla_global_v2
     const rutasMap = new Map();
+    try {
+      const snapAdmin = await getDocs(collection(db, col('rutas_admin')));
+      snapAdmin.forEach((d) => {
+        const r = normalizarRuta({ id: d.id, ...(d.data() || {}) });
+        if (r.id && r.nombre && r.activa !== false) rutasMap.set(r.id, r);
+      });
+    } catch (e) {
+      console.log('Error cargando rutas_admin', e?.code || e?.message);
+    }
+    // Extraer rutas únicas desde flotilla_global_v2 (respaldo/legacy)
     snap.forEach((d) => {
       const data = d.data() || {};
       const rutaNombre = (data.rutaActual || "").trim();
       if (rutaNombre && rutaNombre !== "Sin ruta") {
-        if (!rutasMap.has(rutaNombre)) {
-          rutasMap.set(rutaNombre, {
-            id: rutaNombre.toLowerCase().replace(/\s+/g, "-"),
+        const id = rutaNombre.toLowerCase().replace(/\s+/g, "-");
+        if (!rutasMap.has(id)) {
+          rutasMap.set(id, {
+            id,
             nombre: rutaNombre,
             color: data.color || "Azul",
             activa: true,
@@ -84,43 +100,57 @@ export const cargarRutas = async () => {
   }
 };
 
-// Listener en tiempo real para actualizaciones de rutas
+// Suscribe cambios en tiempo real de rutas (global + admin) y notifica a la UI.
 export const suscribirRutas = (callback) => {
   if (!db) return () => {};
 
-  const unsubscribe = onSnapshot(
+  let rutasGlobal = [];
+  let rutasAdmin = [];
+  const emitir = () => {
+    const map = new Map();
+    [...rutasGlobal, ...rutasAdmin].forEach((r) => {
+      const n = normalizarRuta(r);
+      if (n.id && n.nombre && n.activa !== false) map.set(n.id, n);
+    });
+    const activas = Array.from(map.values());
+    setRutas(activas);
+    AsyncStorage.setItem(CACHE_KEY, JSON.stringify(activas)).catch(() => {});
+    if (typeof callback === "function") callback(activas);
+  };
+
+  const unsubGlobal = onSnapshot(
     collection(db, COLECCIONES.rutas),
     (snap) => {
-      const rutasMap = new Map();
+      const map = new Map();
       snap.forEach((d) => {
         const data = d.data() || {};
         const rutaNombre = (data.rutaActual || "").trim();
         if (rutaNombre && rutaNombre !== "Sin ruta") {
-          if (!rutasMap.has(rutaNombre)) {
-            rutasMap.set(rutaNombre, {
-              id: rutaNombre.toLowerCase().replace(/\s+/g, "-"),
-              nombre: rutaNombre,
-              color: data.color || "Azul",
-              activa: true,
-            });
-          }
+          const colorRaw = (data.color || "Azul").trim();
+          const colorNormalizado = colorRaw.charAt(0).toUpperCase() + colorRaw.slice(1).toLowerCase();
+          const id = rutaNombre.toLowerCase().replace(/\s+/g, "-");
+          if (!map.has(id)) map.set(id, { id, nombre: rutaNombre, color: colorNormalizado, activa: true });
         }
       });
-      const activas = Array.from(rutasMap.values())
-        .map(normalizarRuta)
-        .filter((r) => r.activa !== false);
-      setRutas(activas);
-      AsyncStorage.setItem(CACHE_KEY, JSON.stringify(activas)).catch(() => {});
-      if (typeof callback === "function") callback(activas);
+      rutasGlobal = Array.from(map.values());
+      emitir();
     },
-    (error) => {
-      console.log("Error en listener de rutas:", error?.message || error);
-    }
+    (error) => console.log("Error en listener de rutas:", error?.message || error)
   );
 
-  return unsubscribe;
+  const unsubAdmin = onSnapshot(
+    collection(db, col('rutas_admin')),
+    (snap) => {
+      rutasAdmin = snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }));
+      emitir();
+    },
+    (error) => console.log("Error en listener rutas_admin:", error?.message || error)
+  );
+
+  return () => { try { unsubGlobal(); } catch {} try { unsubAdmin(); } catch {} };
 };
 
+// Crea/actualiza una ruta manualmente en Firestore y cache local.
 export const agregarRuta = async (nombre, color = "Azul") => {
   const limpio = (nombre || "").trim();
   if (!limpio) throw new Error("Escribe el nombre de la ruta");
@@ -129,10 +159,11 @@ export const agregarRuta = async (nombre, color = "Azul") => {
   const id = slug(limpio);
   if (!id) throw new Error("Nombre de ruta inválido");
 
+  const colorNormalizado = (color || "Azul").trim().charAt(0).toUpperCase() + (color || "Azul").trim().slice(1).toLowerCase();
   const ruta = {
     id,
     nombre: limpio,
-    color: color || "Azul",
+    color: colorNormalizado,
     activa: true,
     creadaEn: Date.now(),
     origen: "app_chofer",
@@ -146,12 +177,16 @@ export const agregarRuta = async (nombre, color = "Azul") => {
   try {
     // Guardar en flotilla_global_v2 con el ID de la ruta (sin prefijo)
     await setDoc(doc(db, COLECCIONES.rutas, id), {
+      placa: id,
       unidad: id,
+      chofer: "",
       color: ruta.color,
-      rutaActual: ruta.nombre,
       ruta: ruta.nombre,
+      rutaActual: ruta.nombre,
       estado: "Disponible",
-      coordenadas: { lat: 24.0277, lng: -104.6531 },
+      tipo: "ruta",
+      correoTransporte: ADMIN_EMAIL,
+      empresaTransporte: "Sindicato Alianza",
       timestamp: Date.now(),
       ultimaActualizacion: Date.now(),
     }, { merge: true });
@@ -185,6 +220,7 @@ export const agregarRuta = async (nombre, color = "Azul") => {
 };
 
 // ---------- COLORES ----------
+// Normaliza un color para uso consistente en UI/cache.
 const normalizarColor = (color) => ({
   id: color?.id || "",
   nombre: color?.nombre || "",
@@ -192,6 +228,7 @@ const normalizarColor = (color) => ({
   activa: color?.activa !== false,
 });
 
+// Carga colores desde cache y Firestore (incluye colores_admin con hex).
 export const cargarColores = async () => {
   let colores = [...COLORES_POR_DEFECTO];
 
@@ -210,28 +247,38 @@ export const cargarColores = async () => {
   try {
     if (!db) return colores;
     const snap = await getDocs(collection(db, COLECCIONES.colores));
-    const desdeFirestore = [];
     const coloresMap = new Map();
+    // Colores creados por admin (incluyen hex)
+    try {
+      const snapAdmin = await getDocs(collection(db, col('colores_admin')));
+      snapAdmin.forEach((d) => {
+        const c = normalizarColor({ id: d.id, ...(d.data() || {}) });
+        if (c.id && c.nombre && c.activa !== false) coloresMap.set(c.id, c);
+      });
+    } catch (e) {
+      console.log('Error cargando colores_admin', e?.code || e?.message);
+    }
     snap.forEach((d) => {
       const data = d.data() || {};
-      const colorNombre = (data.color || "").trim();
-      if (colorNombre) {
-        if (!coloresMap.has(colorNombre)) {
-          coloresMap.set(colorNombre, {
-            id: colorNombre.toLowerCase(),
+      const colorRaw = (data.color || "").trim();
+      if (colorRaw) {
+        const colorNombre = colorRaw.charAt(0).toUpperCase() + colorRaw.slice(1).toLowerCase();
+        const id = colorNombre.toLowerCase();
+        if (!coloresMap.has(id)) {
+          coloresMap.set(id, {
+            id,
             nombre: colorNombre,
-            hex: "#9CA3AF",
             activa: true,
           });
         }
       }
     });
 
-    const desdeFirestoreColores = Array.from(coloresMap.values());
+    const desdeFirestore = Array.from(coloresMap.values());
 
-    if (desdeFirestoreColores.length > 0) {
+    if (desdeFirestore.length > 0) {
       const merged = [...colores];
-      for (const c of desdeFirestoreColores) {
+      for (const c of desdeFirestore) {
         const idx = merged.findIndex((m) => m.id === c.id);
         if (idx >= 0) {
           merged[idx] = { ...merged[idx], ...c, activa: c.activa !== false };
@@ -275,6 +322,7 @@ export const cargarColores = async () => {
   return colores;
 };
 
+// Crea/actualiza un color en Firestore y cache local.
 export const agregarColor = async (nombre, hex = "#9CA3AF") => {
   const limpio = (nombre || "").trim();
   if (!limpio) throw new Error("Escribe el nombre del color");
@@ -283,9 +331,10 @@ export const agregarColor = async (nombre, hex = "#9CA3AF") => {
   const id = slug(limpio);
   if (!id) throw new Error("Nombre de color inválido");
 
+  const colorNormalizado = limpio.charAt(0).toUpperCase() + limpio.slice(1).toLowerCase();
   const color = {
     id,
-    nombre: limpio,
+    nombre: colorNormalizado,
     hex: hex || "#9CA3AF",
     activa: true,
     creadaEn: Date.now(),
@@ -297,12 +346,16 @@ export const agregarColor = async (nombre, hex = "#9CA3AF") => {
       // Guardar en flotilla_global_v2 con el ID del color
       const idDocumento = `color_${id}`;
       await setDoc(doc(db, COLECCIONES.colores, idDocumento), {
+        placa: idDocumento,
         unidad: idDocumento,
+        chofer: "",
         color: color.nombre,
-        rutaActual: "Sin ruta",
         ruta: "Sin ruta",
+        rutaActual: "Sin ruta",
         estado: "Disponible",
-        coordenadas: { lat: 24.0277, lng: -104.6531 },
+        tipo: "color",
+        correoTransporte: ADMIN_EMAIL,
+        empresaTransporte: "Sindicato Alianza",
         timestamp: Date.now(),
         ultimaActualizacion: Date.now(),
       }, { merge: true });
@@ -310,26 +363,6 @@ export const agregarColor = async (nombre, hex = "#9CA3AF") => {
   } catch (e) {
     console.log("Error guardando color en Firestore", e);
     throw e;
-  }
-
-  // Registrar en flotilla_global_v2 para que el panel web y la app del alumno
-  // vean el color en sus filtros, aunque no haya un chofer en servicio
-  try {
-    if (db) {
-      const idDocumento = `color_${id}`;
-      await setDoc(doc(db, COLECCIONES.colores, idDocumento), {
-        unidad: idDocumento,
-        color: color.nombre,
-        rutaActual: "Sin ruta",
-        ruta: "Sin ruta",
-        estado: "Disponible",
-        coordenadas: { lat: 24.0277, lng: -104.6531 },
-        timestamp: Date.now(),
-        ultimaActualizacion: Date.now(),
-      }, { merge: true });
-    }
-  } catch (e) {
-    console.log("Error registrando color en flotilla_global_v2", e);
   }
 
   try {

@@ -1,9 +1,15 @@
+// Servicio de GPS en primer plano para la app del chofer.
+// - Pide permisos de ubicación
+// - Lee ubicación actual
+// - Envía ubicación a Firestore (flotilla_global_v2)
+// - Expone helpers para iniciar/detener seguimiento
+
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
 import { doc, setDoc } from "firebase/firestore";
 
-import { db } from "./Firebase";
-import { nombreDeRuta } from "./Config";
+import { db } from "../config/Firebase";
+import { nombreDeRuta, nombreDeUnidad, ADMIN_EMAIL } from "../config/Config";
 
 const INTERVALO_MS = 5000; // El manual pide una actualización cada 5 segundos.
 export const TAREA_GPS = "biotransit-gps-unidad";
@@ -18,7 +24,7 @@ let generacionTarea = 0;
 
 /**
  * Escribe en Firestore el esquema del panel web:
- * unidades_gps_global/{unidad}
+ * flotilla_global_v2/{unidad}
  */
 async function publicarUbicacion(turno, coords) {
   const lat = Number(coords.latitude);
@@ -29,17 +35,25 @@ async function publicarUbicacion(turno, coords) {
     await setDoc(
       doc(db, 'flotilla_global_v2', turno.unidad),
       {
+        placa: turno.unidad,
+        unidad: nombreDeUnidad(turno.unidad),
+        chofer: turno?.chofer || '',
         estado: 'En movimiento',
         coordenadas: { lat, lng },
+        lat,
+        lng,
         rutaActual: nombreDeRuta(turno.ruta),
         ruta: nombreDeRuta(turno.ruta),
+        correoTransporte: turno.correoTransporte || ADMIN_EMAIL,
+        empresaTransporte: turno.empresaTransporte || turno.empresa || turno.nombreEmpresa || 'Sindicato Alianza',
         timestamp: now,
         ultimaActualizacion: now,
       },
       { merge: true }
     );
   } catch (e) {
-    console.log('No se pudo actualizar unidades_gps_global desde GPS', e);
+    console.log('No se pudo actualizar flotilla_global_v2 desde GPS', e);
+    throw e; // no informar envío exitoso si Firebase rechazó la escritura
   }
 }
 
@@ -59,7 +73,7 @@ async function ejecutarTareaGps({ data, error }) {
     await publicarUbicacion(turnoActivo, ultima.coords);
     avisarEnvio?.(Date.now());
   } catch (e) {
-    avisarError?.(e?.message || "No se pudo enviar la ubicación");
+    avisarError?.(e?.message || "No se pudo enviar el GPS a Firebase");
   }
 }
 
@@ -112,7 +126,7 @@ export async function iniciarGPS(turno, eventos = {}) {
       await publicarUbicacion(turno, posicion.coords);
       onEnvio?.(Date.now());
     } catch (e) {
-      onError?.(e?.message || "No se pudo leer el GPS");
+      onError?.(e?.message || "No se pudo leer GPS o enviar ubicación a Firebase");
     }
   };
 
@@ -223,10 +237,14 @@ export async function iniciarGPS(turno, eventos = {}) {
         doc(db, 'flotilla_global_v2', turno.unidad),
         {
           estado: "Fuera de servicio",
+          sinConexion: true,
           ultimaActualizacion: Date.now(),
         },
         { merge: true }
-      ).catch(() => {});
+      ).catch((e) => {
+        console.warn('No se pudo marcar fuera de servicio al terminar turno', e);
+        avisarError?.(e?.message || 'No se pudo actualizar Firebase al terminar turno');
+      });
     }
   };
 }

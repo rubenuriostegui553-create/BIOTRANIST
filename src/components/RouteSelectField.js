@@ -1,3 +1,6 @@
+// Componente selector de ruta con agrupación por color.
+// Muestra un modal para elegir ruta y un punto de color por ruta/grupo.
+
 import React, { useState } from "react";
 import {
   Modal,
@@ -7,7 +10,10 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { COLORES_UNIDAD } from "./Config";
+import { Check } from "lucide-react-native";
+import { COLORES_UNIDAD } from "../config/Config";
+
+const IconoCheck = ({ size = 14, color = "#00C853" }) => <Check size={size} color={color} />;
 
 export const COLORES_HEX = {
   Azul: "#3B82F6",
@@ -15,30 +21,38 @@ export const COLORES_HEX = {
   Rojo: "#EF4444",
   Amarillo: "#FACC15",
   Naranja: "#FB923C",
-  Dorado: "#D4AF37",
+  Dorado: "#D6AD36",
   Cafe: "#8B5E3C",
   Blanco: "#F8FAFC",
+  Gris: "#6B7280",
 };
 
-export default function RouteSelectField({ label, valueId, options, onChange, styles, colores = [] }) {
+export default function RouteSelectField({ label, valueId, options, onChange, styles, colores = [], icon: Icon }) {
   const [abierto, setAbierto] = useState(false);
   const actual = (options || []).find((opcion) => opcion.id === valueId);
 
-  const hexMap = {};
-  colores.forEach((c) => {
-    if (c?.nombre) hexMap[c.nombre] = c.hex || COLORES_HEX[c.nombre] || "#9CA3AF";
-  });
-  // Fallback a COLORES_HEX para colores legacy
-  Object.keys(COLORES_HEX).forEach((k) => {
-    if (!hexMap[k]) hexMap[k] = COLORES_HEX[k];
-  });
+  const getColorHex = (colorName) => {
+    if (!colorName) return "#9CA3AF";
+    const raw = String(colorName).trim();
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw)) return raw;
+    const key = raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+    const fromProp = (colores || []).find((c) => {
+      const n = String(c?.nombre || c?.id || '').trim();
+      return n.toLowerCase() === raw.toLowerCase();
+    });
+    if (fromProp?.hex && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(String(fromProp.hex).trim())) {
+      return String(fromProp.hex).trim();
+    }
+    return COLORES_HEX[key] || "#9CA3AF";
+  };
 
   const orden = colores.length > 0 ? colores.map((c) => c.nombre) : COLORES_UNIDAD.map((c) => c.id);
 
   const agruparPorColor = () => {
     const grupos = {};
     (options || []).forEach((opcion) => {
-      const color = opcion.color || "General";
+      const colorRaw = (opcion.color || "General").trim();
+      const color = colorRaw.charAt(0).toUpperCase() + colorRaw.slice(1).toLowerCase();
       if (!grupos[color]) grupos[color] = [];
       grupos[color].push(opcion);
     });
@@ -66,7 +80,10 @@ export default function RouteSelectField({ label, valueId, options, onChange, st
 
   return (
     <View style={styles.field}>
-      <Text style={styles.label}>{label}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 4 }}>
+        {Icon && <Icon size={12} color="#D6AD36" />}
+        <Text style={[styles.label, { marginBottom: 0 }]}>{label}</Text>
+      </View>
 
       <TouchableOpacity
         style={styles.selectMock}
@@ -78,7 +95,7 @@ export default function RouteSelectField({ label, valueId, options, onChange, st
             <View
               style={[
                 styles.colorDot,
-                { backgroundColor: hexMap[actual.color] || "#9CA3AF" },
+                { backgroundColor: getColorHex(actual.color) },
               ]}
             />
           )}
@@ -115,7 +132,7 @@ export default function RouteSelectField({ label, valueId, options, onChange, st
                       <View
                         style={[
                           styles.colorDotLarge,
-                          { backgroundColor: hexMap[item.color] || "#9CA3AF" },
+                          { backgroundColor: getColorHex(item.color) },
                         ]}
                       />
                       <Text style={styles.routeGroupHeaderText}>{item.color}</Text>
@@ -147,7 +164,7 @@ export default function RouteSelectField({ label, valueId, options, onChange, st
                     >
                       {item.nombre}
                     </Text>
-                    {seleccionada && <Text style={styles.modalCheck}>✓</Text>}
+                    {seleccionada && <IconoCheck size={14} color="#00C853" />}
                   </TouchableOpacity>
                 );
               })}

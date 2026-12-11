@@ -1,0 +1,34 @@
+
+{
+  "cli": {
+    "version": ">= 27.11.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_NIPS_UNIDADES": "{\"2222\":\"unidad_05\",\"1208\":\"unidad_01\",\"2007\":\"unidad_07\",\"3814\":\"unidad_03\",\"1234\":\"unidad_02\",\"4321\":\"unidad_04\",\"5678\":\"unidad_06\",\"8765\":\"unidad_08\",\"1111\":\"unidad_09\",\"9999\":\"unidad_10\"}"
+      }
+    },
+    "preview": {
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_NIPS_UNIDADES": "{\"2222\":\"unidad_05\",\"1208\":\"unidad_01\",\"2007\":\"unidad_07\",\"3814\":\"unidad_03\",\"1234\":\"unidad_02\",\"4321\":\"unidad_04\",\"5678\":\"unidad_06\",\"8765\":\"unidad_08\",\"1111\":\"unidad_09\",\"9999\":\"unidad_10\"}"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "production": {
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_NIPS_UNIDADES": "{\"2222\":\"unidad_05\",\"1208\":\"unidad_01\",\"2007\":\"unidad_07\",\"3814\":\"unidad_03\",\"1234\":\"unidad_02\",\"4321\":\"unidad_04\",\"5678\":\"unidad_06\",\"8765\":\"unidad_08\",\"1111\":\"unidad_09\",\"9999\":\"unidad_10\"}"
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}
